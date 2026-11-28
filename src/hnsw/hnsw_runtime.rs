@@ -262,10 +262,15 @@ where
             return 0;
         }
 
-        self.initialize_searcher(&q, searcher);
+        self.initialize_searcher(&self.distance_to(&q), searcher);
 
         for ix in (level..self.layers.len()).rev() {
-            self.search_single_layer(&q, searcher, Layer::NonZero(&self.layers[ix]), cap);
+            self.search_single_layer(
+                &self.distance_to(&q),
+                searcher,
+                Layer::NonZero(&self.layers[ix]),
+                cap,
+            );
             Self::lower_search(&self.layers[ix], searcher);
             cap = if ix == level {
                 self.params.ef_construction
@@ -275,13 +280,18 @@ where
         }
 
         for ix in (0..core::cmp::min(level, self.layers.len())).rev() {
-            self.search_single_layer(&q, searcher, Layer::NonZero(&self.layers[ix]), cap);
+            self.search_single_layer(
+                &self.distance_to(&q),
+                searcher,
+                Layer::NonZero(&self.layers[ix]),
+                cap,
+            );
             self.create_node(&q, &searcher.nearest, ix + 1);
             Self::lower_search(&self.layers[ix], searcher);
             cap = self.params.ef_construction;
         }
 
-        self.search_zero_layer(&q, searcher, cap);
+        self.search_zero_layer(&self.distance_to(&q), searcher, cap);
         self.create_node(&q, &searcher.nearest, 0);
         self.features.push_feature(q);
 
@@ -318,13 +328,28 @@ where
         dest: &'a mut [Neighbor<Met::Unit>],
         filter: &dyn Fn(usize) -> bool,
     ) -> &'a mut [Neighbor<Met::Unit>] {
-        self.search_zero_layer_filtered(q, ef, searcher, dest, filter)
+        self.search_zero_layer_filtered(&self.distance_to(q), ef, searcher, dest, filter)
+    }
+
+    /// Like [`Self::nearest_filtered`] over the same graph and traversal, but
+    /// every distance the walk takes is `distance(node)`: the caller's own
+    /// measure of its query against zero-layer node `node`, such as a
+    /// compressed code of that node's feature.
+    pub fn nearest_filtered_by<'a>(
+        &self,
+        distance: &dyn Fn(usize) -> Met::Unit,
+        ef: usize,
+        searcher: &mut Searcher<Met::Unit>,
+        dest: &'a mut [Neighbor<Met::Unit>],
+        filter: &dyn Fn(usize) -> bool,
+    ) -> &'a mut [Neighbor<Met::Unit>] {
+        self.search_zero_layer_filtered(distance, ef, searcher, dest, filter)
     }
 
     /// Mirrors [`crate::Hnsw::search_zero_layer_filtered`].
     fn search_zero_layer_filtered<'a, F>(
         &self,
-        q: &T,
+        dist: &dyn Fn(usize) -> Met::Unit,
         ef: usize,
         searcher: &mut Searcher<Met::Unit>,
         dest: &'a mut [Neighbor<Met::Unit>],
@@ -340,11 +365,11 @@ where
             return &mut [];
         }
 
-        self.initialize_searcher(q, searcher);
+        self.initialize_searcher(dist, searcher);
 
         // Upper layers are navigation only and are never filtered.
         for layer in self.layers.iter().rev() {
-            self.search_single_layer(q, searcher, Layer::NonZero(layer), 1);
+            self.search_single_layer(dist, searcher, Layer::NonZero(layer), 1);
             Self::lower_search(layer, searcher);
         }
 
@@ -352,7 +377,7 @@ where
             .nearest
             .retain(|n| !self.is_deleted(n.index) && filter(n.index));
 
-        self.search_zero_layer_best_first(q, searcher, ef, filter);
+        self.search_zero_layer_best_first(dist, searcher, ef, filter);
 
         let found = core::cmp::min(dest.len(), searcher.nearest.len());
         dest[..found].copy_from_slice(&searcher.nearest[..found]);
@@ -363,7 +388,7 @@ where
     /// binary-min-heap frontier and early stop.
     fn search_zero_layer_best_first<F>(
         &self,
-        q: &T,
+        dist: &dyn Fn(usize) -> Met::Unit,
         searcher: &mut Searcher<Met::Unit>,
         ef: usize,
         filter: &F,
@@ -389,7 +414,7 @@ where
                 if !searcher.seen.insert(neighbor) {
                     continue;
                 }
-                let distance = self.metric.distance(q, self.features.get_feature(neighbor));
+                let distance = dist(neighbor);
 
                 let admissible = !self.is_deleted(neighbor) && filter(neighbor);
                 let within_beam =
@@ -428,6 +453,7 @@ where
         searcher: &mut Searcher<Met::Unit>,
         dest: &'a mut [Neighbor<Met::Unit>],
     ) -> &'a mut [Neighbor<Met::Unit>] {
+        let dist: &dyn Fn(usize) -> Met::Unit = &self.distance_to(q);
         if self.features.feature_count() == 0 || level >= self.layers() {
             return &mut [];
         }
@@ -437,11 +463,11 @@ where
             return &mut [];
         }
 
-        self.initialize_searcher(q, searcher);
+        self.initialize_searcher(dist, searcher);
         let cap = 1;
 
         for (ix, layer) in self.layers.iter().enumerate().rev() {
-            self.search_single_layer(q, searcher, Layer::NonZero(layer), cap);
+            self.search_single_layer(dist, searcher, Layer::NonZero(layer), cap);
             if ix + 1 == level {
                 let found = core::cmp::min(dest.len(), searcher.nearest.len());
                 dest[..found].copy_from_slice(&searcher.nearest[..found]);
@@ -464,7 +490,7 @@ where
         // uses the depth-first `search_zero_layer`, deliberately: changing that
         // would alter graph CONSTRUCTION and therefore every serialized graph,
         // which is a different change from improving query traversal.
-        self.search_zero_layer_best_first(q, searcher, cap, &|_| true);
+        self.search_zero_layer_best_first(dist, searcher, cap, &|_| true);
 
         let found = core::cmp::min(dest.len(), searcher.nearest.len());
         dest[..found].copy_from_slice(&searcher.nearest[..found]);
@@ -474,7 +500,7 @@ where
     /// Mirrors [`crate::Hnsw::search_single_layer`].
     fn search_single_layer(
         &self,
-        q: &T,
+        dist: &dyn Fn(usize) -> Met::Unit,
         searcher: &mut Searcher<Met::Unit>,
         layer: Layer<&[RuntimeNode]>,
         cap: usize,
@@ -490,9 +516,7 @@ where
                     Layer::Zero => neighbor,
                 };
                 if searcher.seen.insert(node_to_visit) {
-                    let distance = self
-                        .metric
-                        .distance(q, self.features.get_feature(node_to_visit));
+                    let distance = dist(node_to_visit);
                     // At the zero (result) layer a soft-deleted node is still
                     // traversed — so live nodes reachable only through it stay
                     // reachable — but it must NEVER enter the result heap nor
@@ -533,8 +557,13 @@ where
     ///
     /// Mirrors [`crate::Hnsw::search_zero_layer`], including the reason it is
     /// still depth-first while queries are not.
-    fn search_zero_layer(&self, q: &T, searcher: &mut Searcher<Met::Unit>, cap: usize) {
-        self.search_single_layer(q, searcher, Layer::Zero, cap);
+    fn search_zero_layer(
+        &self,
+        dist: &dyn Fn(usize) -> Met::Unit,
+        searcher: &mut Searcher<Met::Unit>,
+        cap: usize,
+    ) {
+        self.search_single_layer(dist, searcher, Layer::Zero, cap);
     }
 
     /// Mirrors [`crate::Hnsw::lower_search`].
@@ -554,12 +583,16 @@ where
     }
 
     /// Mirrors [`crate::Hnsw::initialize_searcher`].
-    fn initialize_searcher(&self, q: &T, searcher: &mut Searcher<Met::Unit>) {
+    fn initialize_searcher(
+        &self,
+        dist: &dyn Fn(usize) -> Met::Unit,
+        searcher: &mut Searcher<Met::Unit>,
+    ) {
         searcher.clear();
         // Deliberately not deletion-aware — see the note on
         // [`crate::Hnsw::initialize_searcher`]. A dead seed navigates fine; it
         // just must not hold a result slot, which `search_layer` handles.
-        let entry_distance = self.metric.distance(q, self.entry_feature());
+        let entry_distance = dist(self.entry_node());
         let candidate = Neighbor {
             index: 0,
             distance: entry_distance,
@@ -574,12 +607,16 @@ where
         );
     }
 
-    fn entry_feature(&self) -> &T {
-        if let Some(last_layer) = self.layers.last() {
-            self.features.get_feature(last_layer[0].zero_node)
-        } else {
-            self.features.get_feature(0)
-        }
+    fn entry_node(&self) -> usize {
+        self.layers
+            .last()
+            .map(|layer| layer[0].zero_node)
+            .unwrap_or(0)
+    }
+
+    /// The metric's distance from `q` to the feature of zero-layer node `node`.
+    fn distance_to<'s>(&'s self, q: &'s T) -> impl Fn(usize) -> Met::Unit + 's {
+        move |node| self.metric.distance(q, self.features.get_feature(node))
     }
 
     /// Mirrors [`crate::Hnsw::random_level`], using the runtime `m`.
