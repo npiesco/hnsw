@@ -382,6 +382,45 @@ where
         self.search_zero_layer_filtered(distance, ef, searcher, dest, filter)
     }
 
+    /// One walk whose beam follows its answer rather than the graph's size.
+    ///
+    /// The walk is [`Self::nearest_filtered_by`]'s, the caller's `distance`
+    /// and `filter` included, started with a beam of `max(k, ef)`. When it
+    /// stops, the beam doubles and the SAME walk resumes: nothing it measured
+    /// is measured again, and the nodes it set aside as outside the old beam
+    /// become candidates again. It stops for good once a doubling leaves the
+    /// nearest `k` accepted nodes unchanged, or once nothing is left to
+    /// expand. So a query whose neighbourhood the first beam already settles
+    /// costs one doubling, and a harder one widens as far as its own answer
+    /// still moves, whatever the graph holds.
+    ///
+    /// Returns the accepted nodes the final beam holds, nearest first, and
+    /// that beam.
+    pub fn nearest_widening_by(
+        &self,
+        distance: &dyn Fn(usize) -> Met::Unit,
+        k: usize,
+        ef: usize,
+        searcher: &mut Searcher<Met::Unit>,
+        filter: &dyn Fn(usize) -> bool,
+    ) -> (Vec<Neighbor<Met::Unit>>, usize) {
+        let beam = k.max(ef);
+        if self.features.feature_count() == 0 || beam == 0 {
+            return (Vec::new(), beam);
+        }
+
+        self.initialize_searcher(distance, searcher);
+        for layer in self.layers.iter().rev() {
+            self.search_single_layer(distance, searcher, Layer::NonZero(layer), 1);
+            self.lower_search(layer, searcher);
+        }
+        searcher
+            .nearest
+            .retain(|n| !self.is_deleted(n.index) && filter(n.index));
+
+        self.search_zero_layer_widening(distance, searcher, k, beam, filter)
+    }
+
     /// Extract the feature for a given item returned by [`Hnsw::nearest`].
     ///
     /// The `item` must be retrieved from [`Hnsw::search_layer`].
@@ -731,6 +770,92 @@ where
                 // still competes on distance and the early stop may fire first.
                 frontier.push(Reverse((distance, neighbor)));
             }
+        }
+    }
+
+    /// The zero-layer walk of [`Hnsw::nearest_widening_by`]: the traversal of
+    /// [`Hnsw::search_zero_layer_best_first`] at beam `beam`, resumed at twice
+    /// the beam until a doubling leaves the nearest `k` unchanged.
+    ///
+    /// `held` is the beam's accepted nodes, nearest first, as `nearest` is
+    /// there. What that traversal drops is kept here instead, so a wider beam
+    /// takes it back without measuring it again: `spill` holds accepted nodes
+    /// outside the beam (evicted from it, or measured outside it) and
+    /// `deferred` holds the nodes measured outside the beam that were never
+    /// queued for expansion. Every node in either was at least as far as the
+    /// beam's farthest when it was set aside, and the beam's farthest only
+    /// comes nearer while the beam is fixed, so at one beam this walk expands
+    /// exactly what the fixed-beam traversal expands.
+    fn search_zero_layer_widening(
+        &self,
+        dist: &dyn Fn(usize) -> Met::Unit,
+        searcher: &mut Searcher<Met::Unit>,
+        k: usize,
+        mut beam: usize,
+        filter: &dyn Fn(usize) -> bool,
+    ) -> (Vec<Neighbor<Met::Unit>>, usize) {
+        let mut held = core::mem::take(&mut searcher.nearest);
+        let mut frontier: BinaryHeap<Reverse<(Met::Unit, usize)>> = searcher
+            .candidates
+            .drain(..)
+            .map(|n| Reverse((n.distance, n.index)))
+            .collect();
+        let mut spill: BinaryHeap<Reverse<(Met::Unit, usize)>> = BinaryHeap::new();
+        let mut deferred: Vec<Reverse<(Met::Unit, usize)>> = Vec::new();
+        let mut answer: Option<Vec<usize>> = None;
+        loop {
+            while let Some(Reverse((distance, index))) = frontier.pop() {
+                if held.len() == beam
+                    && let Some(worst) = held.last()
+                    && distance > worst.distance
+                {
+                    frontier.push(Reverse((distance, index)));
+                    break;
+                }
+                for neighbor in self.zero[index].get_neighbors() {
+                    if !searcher.seen.insert(neighbor) {
+                        continue;
+                    }
+                    let distance = dist(neighbor);
+                    let admissible = !self.is_deleted(neighbor) && filter(neighbor);
+                    let within_beam = held.partition_point(|n| n.distance <= distance) != beam;
+                    if !within_beam {
+                        if admissible {
+                            spill.push(Reverse((distance, neighbor)));
+                        }
+                        deferred.push(Reverse((distance, neighbor)));
+                        continue;
+                    }
+                    if admissible {
+                        if held.len() == beam
+                            && let Some(evicted) = held.pop()
+                        {
+                            spill.push(Reverse((evicted.distance, evicted.index)));
+                        }
+                        let pos = held.partition_point(|n| n.distance <= distance);
+                        held.insert(
+                            pos,
+                            Neighbor {
+                                index: neighbor,
+                                distance,
+                            },
+                        );
+                    }
+                    frontier.push(Reverse((distance, neighbor)));
+                }
+            }
+            let nearest: Vec<usize> = held.iter().take(k).map(|n| n.index).collect();
+            if answer.as_ref() == Some(&nearest) || (frontier.is_empty() && deferred.is_empty()) {
+                return (held, beam);
+            }
+            answer = Some(nearest);
+            beam += beam;
+            while held.len() < beam
+                && let Some(Reverse((distance, index))) = spill.pop()
+            {
+                held.push(Neighbor { index, distance });
+            }
+            frontier.extend(deferred.drain(..));
         }
     }
 

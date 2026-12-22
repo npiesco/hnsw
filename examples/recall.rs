@@ -1,4 +1,3 @@
-use byteorder::{ByteOrder, LittleEndian};
 use gnuplot::*;
 use hnsw::*;
 use rand::distributions::Standard;
@@ -102,8 +101,10 @@ fn process<const M: usize, const M0: usize>(opt: &Opt) -> (Vec<f64>, Vec<f64>) {
             "unable to read enough search descriptors from the file (try decreasing -s/-q)",
         );
         let search_space = search_space
-            .chunks_exact(4)
-            .map(LittleEndian::read_f32)
+            .as_chunks::<4>()
+            .0
+            .iter()
+            .map(|bytes| f32::from_le_bytes(*bytes))
             .collect();
         eprintln!("Done.");
 
@@ -118,8 +119,10 @@ fn process<const M: usize, const M0: usize>(opt: &Opt) -> (Vec<f64>, Vec<f64>) {
         file.read_exact(&mut query_strings)
             .expect("unable to read enough query descriptors from the file (try decreasing -q/-s)");
         let query_strings = query_strings
-            .chunks_exact(4)
-            .map(LittleEndian::read_f32)
+            .as_chunks::<4>()
+            .0
+            .iter()
+            .map(|bytes| f32::from_le_bytes(*bytes))
             .collect();
         eprintln!("Done.");
 
