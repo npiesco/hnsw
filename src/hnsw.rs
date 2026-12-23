@@ -1,6 +1,7 @@
 mod feature_store;
 mod hnsw_const;
 mod hnsw_runtime;
+mod links;
 mod nodes;
 #[cfg(feature = "serde")]
 mod serde_impl;

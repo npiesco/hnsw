@@ -1,4 +1,5 @@
 use super::feature_store::FeatureStore;
+use super::links::select_links;
 use super::nodes::Layer;
 use crate::*;
 use alloc::{collections::BinaryHeap, vec, vec::Vec};
@@ -632,9 +633,11 @@ where
         if layer == 0 {
             let new_index = self.zero.len();
             let mut neighbors = vec![EMPTY; self.m0];
-            for (d, s) in neighbors.iter_mut().zip(nearest.iter()) {
-                *d = s.index;
-            }
+            let chosen = select_links(nearest, self.m, |a, b| {
+                self.metric
+                    .distance(self.features.get_feature(a), self.features.get_feature(b))
+            });
+            neighbors[..chosen.len()].copy_from_slice(&chosen);
             let live: Vec<usize> = live_neighbors(&neighbors).collect();
             for neighbor in live {
                 self.add_neighbor(q, new_index, neighbor, layer);
@@ -643,9 +646,14 @@ where
         } else {
             let new_index = self.layers[layer - 1].len();
             let mut neighbors = vec![EMPTY; self.m];
-            for (d, s) in neighbors.iter_mut().zip(nearest.iter()) {
-                *d = s.index;
-            }
+            let feature_of = |ix: usize| {
+                self.features
+                    .get_feature(self.layers[layer - 1][ix].zero_node)
+            };
+            let chosen = select_links(nearest, self.m, |a, b| {
+                self.metric.distance(feature_of(a), feature_of(b))
+            });
+            neighbors[..chosen.len()].copy_from_slice(&chosen);
             let node = RuntimeNode {
                 zero_node: self.zero.len(),
                 next_node: if layer == 1 {

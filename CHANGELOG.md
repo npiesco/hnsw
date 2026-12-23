@@ -30,6 +30,16 @@ index was serialized by an earlier version.
   the reading target is a clear error. 64-bit output is unchanged, so existing
   indexes stay readable. ([#11](https://github.com/npiesco/hnsw/pull/11))
 
+- **A new node linked to its nearest alone.** `add_neighbor` chose a full list's
+  links by the selection heuristic, while `create_node` gave the new node its
+  nearest `M0`. In a cluster of more members than that, every link of the new
+  node stayed inside it, and walks that entered elsewhere never came to it: of
+  20,000 stored points in 400 clusters of 50, 766 did not find themselves at a
+  beam of 128. Both index types now choose the new node's links by the same
+  heuristic, at most `M` of them on every layer, as Algorithm 1 of Malkov &
+  Yashunin does. A graph built before this change has other links than one
+  built after it.
+
 - **A dense cluster could close itself off entirely.** When a neighbor list was
   full, `add_neighbor` kept the nearest `M`. On clustered data every member of a
   cluster is nearer to every other member than to anything outside it, so each

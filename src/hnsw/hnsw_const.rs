@@ -1,4 +1,5 @@
 use super::feature_store::FeatureStore;
+use super::links::select_links;
 use super::nodes::{HasNeighbors, Layer};
 use crate::hnsw::nodes::{NeighborNodes, Node};
 use crate::*;
@@ -981,9 +982,11 @@ where
         if layer == 0 {
             let new_index = self.zero.len();
             let mut neighbors: [usize; M0] = [!0; M0];
-            for (d, s) in neighbors.iter_mut().zip(nearest.iter()) {
-                *d = s.index;
-            }
+            let chosen = select_links(nearest, M, |a, b| {
+                self.metric
+                    .distance(self.features.get_feature(a), self.features.get_feature(b))
+            });
+            neighbors[..chosen.len()].copy_from_slice(&chosen);
             let node = NeighborNodes { neighbors };
             for neighbor in node.get_neighbors() {
                 self.add_neighbor(q, new_index, neighbor, layer);
@@ -992,9 +995,14 @@ where
         } else {
             let new_index = self.layers[layer - 1].len();
             let mut neighbors: [usize; M] = [!0; M];
-            for (d, s) in neighbors.iter_mut().zip(nearest.iter()) {
-                *d = s.index;
-            }
+            let feature_of = |ix: usize| {
+                self.features
+                    .get_feature(self.layers[layer - 1][ix].zero_node)
+            };
+            let chosen = select_links(nearest, M, |a, b| {
+                self.metric.distance(feature_of(a), feature_of(b))
+            });
+            neighbors[..chosen.len()].copy_from_slice(&chosen);
             let node = Node {
                 zero_node: self.zero.len(),
                 next_node: if layer == 1 {
