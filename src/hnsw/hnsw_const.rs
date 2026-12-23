@@ -382,51 +382,42 @@ where
         self.search_zero_layer_filtered(distance, ef, searcher, dest, filter)
     }
 
-    /// One walk whose beam follows its answer rather than the graph's size.
+    /// [`Self::nearest_filtered_by`]'s walk at a fixed beam of `ef`, the
+    /// caller's `distance` and `filter` included, whose descent holds each
+    /// upper layer's nearest `carry` nodes rather than the paper's one and
+    /// carries all of them down as the next layer's entry points, at the
+    /// distances already measured. One held node follows a single greedy
+    /// path; on clustered data that path can end in the wrong cluster, whose
+    /// zero-layer links almost never leave it, and then no beam finds the
+    /// answer: a wider beam cannot repair a wrong entry, the descent has to
+    /// choose the right one. A `carry` of one is the paper's descent, and the
+    /// walk is then [`Self::nearest_filtered_by`]'s.
     ///
-    /// The walk is [`Self::nearest_filtered_by`]'s, the caller's `distance`
-    /// and `filter` included, started with a beam of `max(k, ef)`. When it
-    /// stops, the beam doubles and the SAME walk resumes: nothing it measured
-    /// is measured again, and the nodes it set aside as outside the old beam
-    /// become candidates again. It stops for good once a doubling leaves the
-    /// nearest `k` accepted nodes unchanged, or once nothing is left to
-    /// expand. So a query whose neighbourhood the first beam already settles
-    /// costs one doubling, and a harder one widens as far as its own answer
-    /// still moves, whatever the graph holds.
-    ///
-    /// The descent holds an upper layer's nearest `M` nodes, one upper-layer
-    /// neighbour list, rather than the paper's one, and carries all of them
-    /// down as the next layer's entry points. One held node follows a single
-    /// greedy path; on clustered data that path can end in the wrong cluster,
-    /// whose zero-layer links almost never leave it, and then no beam finds
-    /// the answer. A widening beam cannot repair a wrong entry; the descent
-    /// has to choose the right one.
-    ///
-    /// Returns the accepted nodes the final beam holds, nearest first, and
-    /// that beam.
-    pub fn nearest_widening_by(
+    /// Returns up to `ef` accepted nodes, nearest first.
+    pub fn nearest_carried_by(
         &self,
         distance: &dyn Fn(usize) -> Met::Unit,
-        k: usize,
         ef: usize,
+        carry: usize,
         searcher: &mut Searcher<Met::Unit>,
         filter: &dyn Fn(usize) -> bool,
-    ) -> (Vec<Neighbor<Met::Unit>>, usize) {
-        let beam = k.max(ef);
-        if self.features.feature_count() == 0 || beam == 0 {
-            return (Vec::new(), beam);
+    ) -> Vec<Neighbor<Met::Unit>> {
+        if self.features.feature_count() == 0 || ef == 0 {
+            return Vec::new();
         }
 
         self.initialize_searcher(distance, searcher);
         for layer in self.layers.iter().rev() {
-            self.search_single_layer(distance, searcher, Layer::NonZero(layer), M);
+            self.search_single_layer(distance, searcher, Layer::NonZero(layer), carry.max(1));
             self.lower_search_carrying(layer, searcher);
         }
         searcher
             .nearest
             .retain(|n| !self.is_deleted(n.index) && filter(n.index));
+        searcher.nearest.truncate(ef);
 
-        self.search_zero_layer_widening(distance, searcher, k, beam, filter)
+        self.search_zero_layer_best_first(distance, searcher, ef, filter);
+        core::mem::take(&mut searcher.nearest)
     }
 
     /// Extract the feature for a given item returned by [`Hnsw::nearest`].
@@ -778,97 +769,6 @@ where
                 // still competes on distance and the early stop may fire first.
                 frontier.push(Reverse((distance, neighbor)));
             }
-        }
-    }
-
-    /// The zero-layer walk of [`Hnsw::nearest_widening_by`]: the traversal of
-    /// [`Hnsw::search_zero_layer_best_first`] at beam `beam`, resumed at twice
-    /// the beam until a doubling leaves the nearest `k` unchanged.
-    ///
-    /// `held` is the beam's accepted nodes, nearest first, as `nearest` is
-    /// there. What that traversal drops is kept here instead, so a wider beam
-    /// takes it back without measuring it again: `spill` holds accepted nodes
-    /// outside the beam (evicted from it, or measured outside it) and
-    /// `deferred` holds the nodes measured outside the beam that were never
-    /// queued for expansion. Every node in either was at least as far as the
-    /// beam's farthest when it was set aside, and the beam's farthest only
-    /// comes nearer while the beam is fixed, so at one beam this walk expands
-    /// exactly what the fixed-beam traversal expands.
-    fn search_zero_layer_widening(
-        &self,
-        dist: &dyn Fn(usize) -> Met::Unit,
-        searcher: &mut Searcher<Met::Unit>,
-        k: usize,
-        mut beam: usize,
-        filter: &dyn Fn(usize) -> bool,
-    ) -> (Vec<Neighbor<Met::Unit>>, usize) {
-        let mut held = core::mem::take(&mut searcher.nearest);
-        let mut frontier: BinaryHeap<Reverse<(Met::Unit, usize)>> = searcher
-            .candidates
-            .drain(..)
-            .map(|n| Reverse((n.distance, n.index)))
-            .collect();
-        // The descent may carry more entries than the first beam holds; the
-        // farther ones wait in `spill` for a wider beam, measured once.
-        let mut spill: BinaryHeap<Reverse<(Met::Unit, usize)>> = held
-            .drain(held.len().min(beam)..)
-            .map(|n| Reverse((n.distance, n.index)))
-            .collect();
-        let mut deferred: Vec<Reverse<(Met::Unit, usize)>> = Vec::new();
-        let mut answer: Option<Vec<usize>> = None;
-        loop {
-            while let Some(Reverse((distance, index))) = frontier.pop() {
-                if held.len() == beam
-                    && let Some(worst) = held.last()
-                    && distance > worst.distance
-                {
-                    frontier.push(Reverse((distance, index)));
-                    break;
-                }
-                for neighbor in self.zero[index].get_neighbors() {
-                    if !searcher.seen.insert(neighbor) {
-                        continue;
-                    }
-                    let distance = dist(neighbor);
-                    let admissible = !self.is_deleted(neighbor) && filter(neighbor);
-                    let within_beam = held.partition_point(|n| n.distance <= distance) != beam;
-                    if !within_beam {
-                        if admissible {
-                            spill.push(Reverse((distance, neighbor)));
-                        }
-                        deferred.push(Reverse((distance, neighbor)));
-                        continue;
-                    }
-                    if admissible {
-                        if held.len() == beam
-                            && let Some(evicted) = held.pop()
-                        {
-                            spill.push(Reverse((evicted.distance, evicted.index)));
-                        }
-                        let pos = held.partition_point(|n| n.distance <= distance);
-                        held.insert(
-                            pos,
-                            Neighbor {
-                                index: neighbor,
-                                distance,
-                            },
-                        );
-                    }
-                    frontier.push(Reverse((distance, neighbor)));
-                }
-            }
-            let nearest: Vec<usize> = held.iter().take(k).map(|n| n.index).collect();
-            if answer.as_ref() == Some(&nearest) || (frontier.is_empty() && deferred.is_empty()) {
-                return (held, beam);
-            }
-            answer = Some(nearest);
-            beam += beam;
-            while held.len() < beam
-                && let Some(Reverse((distance, index))) = spill.pop()
-            {
-                held.push(Neighbor { index, distance });
-            }
-            frontier.extend(deferred.drain(..));
         }
     }
 
@@ -1449,7 +1349,7 @@ mod filtered_tie_tests {
 
 #[cfg(test)]
 mod descent_tests {
-    //! The upper-layer descent of [`Hnsw::nearest_widening_by`].
+    //! The upper-layer descent of [`Hnsw::nearest_carried_by`].
     //!
     //! Two zero-layer islands that no zero-layer link joins, A = {0, 1, 2}
     //! and B = {3, 4}, under one upper layer that does join them. The query
@@ -1519,17 +1419,17 @@ mod descent_tests {
         }
     }
 
-    /// The descent carries each upper layer's nearest `M` nodes, not one, down
+    /// The descent carries each upper layer's nearest `carry` nodes, not one, down
     /// as the next layer's entry points, so a greedy dead end on an upper
     /// layer does not shut the walk in the wrong zero-layer island.
     #[test]
     fn the_descent_carries_past_a_greedy_dead_end_into_the_island_holding_the_answer() {
         let hnsw = graph();
         let mut searcher = Searcher::default();
-        let (found, _) = hnsw.nearest_widening_by(
+        let found = hnsw.nearest_carried_by(
             &|node| Abs.distance(&0.0, hnsw.feature(node)),
             1,
-            1,
+            4,
             &mut searcher,
             &|_| true,
         );
