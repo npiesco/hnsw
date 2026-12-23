@@ -198,3 +198,67 @@ fn the_runtime_index_has_the_same_cross_cluster_reachability() {
         assert!(*d < 10.0, "runtime index: got {:?}", got);
     }
 }
+
+/// Many clusters, each of more near-copies than a node has zero-layer slots, inserted interleaved: a new node whose
+/// links are its nearest alone spends every one of them inside its own cluster.
+fn crowded_clusters() -> Vec<Vec<f32>> {
+    const DIMENSION: usize = 24;
+    const CLUSTERS: usize = 400;
+    const COPIES: usize = 50;
+    let mut rng = Pcg64::seed_from_u64(7);
+    let centres: Vec<Vec<f32>> = (0..CLUSTERS)
+        .map(|_| (0..DIMENSION).map(|_| rng.gen_range(-1.0..1.0)).collect())
+        .collect();
+    (0..COPIES)
+        .flat_map(|_| centres.clone())
+        .map(|centre| {
+            centre
+                .into_iter()
+                .map(|x| x + rng.gen_range(-0.01..0.01))
+                .collect()
+        })
+        .collect()
+}
+
+/// The stored points `nearest` does not find by their own vector.
+fn lost(stored: &[Vec<f32>], mut nearest: impl FnMut(&Vec<f32>) -> Option<u64>) -> usize {
+    stored
+        .iter()
+        .filter(|point| nearest(point).is_none_or(|distance| decode(distance) > 0.0))
+        .count()
+}
+
+#[test]
+fn every_point_of_clusters_larger_than_a_link_list_finds_itself() {
+    let stored = crowded_clusters();
+    let mut searcher: Searcher<u64> = Searcher::default();
+    let mut dest = [Neighbor {
+        index: !0,
+        distance: !0,
+    }; 1];
+
+    let mut hnsw: Hnsw<Euclidean, Vec<f32>, Pcg64, 16, 32> = Hnsw::new(Euclidean);
+    for point in &stored {
+        hnsw.insert(point.clone(), &mut searcher);
+    }
+    let of_const = lost(&stored, |point| {
+        let found = hnsw.nearest(point, 128, &mut searcher, &mut dest);
+        found.first().map(|n| n.distance)
+    });
+
+    let mut hnsw = HnswRuntime::<Euclidean, Vec<f32>, Pcg64>::new(Euclidean, 16, 32);
+    for point in &stored {
+        hnsw.insert(point.clone(), &mut searcher);
+    }
+    let of_runtime = lost(&stored, |point| {
+        let found = hnsw.nearest(point, 128, &mut searcher, &mut dest);
+        found.first().map(|n| n.distance)
+    });
+
+    assert_eq!(
+        (of_const, of_runtime),
+        (0, 0),
+        "of {} stored points, those the const and the runtime index do not find by their own vector",
+        stored.len()
+    );
+}
