@@ -394,6 +394,14 @@ where
     /// costs one doubling, and a harder one widens as far as its own answer
     /// still moves, whatever the graph holds.
     ///
+    /// The descent holds an upper layer's nearest `M` nodes, one upper-layer
+    /// neighbour list, rather than the paper's one, and carries all of them
+    /// down as the next layer's entry points. One held node follows a single
+    /// greedy path; on clustered data that path can end in the wrong cluster,
+    /// whose zero-layer links almost never leave it, and then no beam finds
+    /// the answer. A widening beam cannot repair a wrong entry; the descent
+    /// has to choose the right one.
+    ///
     /// Returns the accepted nodes the final beam holds, nearest first, and
     /// that beam.
     pub fn nearest_widening_by(
@@ -411,8 +419,8 @@ where
 
         self.initialize_searcher(distance, searcher);
         for layer in self.layers.iter().rev() {
-            self.search_single_layer(distance, searcher, Layer::NonZero(layer), 1);
-            self.lower_search(layer, searcher);
+            self.search_single_layer(distance, searcher, Layer::NonZero(layer), M);
+            self.lower_search_carrying(layer, searcher);
         }
         searcher
             .nearest
@@ -800,7 +808,12 @@ where
             .drain(..)
             .map(|n| Reverse((n.distance, n.index)))
             .collect();
-        let mut spill: BinaryHeap<Reverse<(Met::Unit, usize)>> = BinaryHeap::new();
+        // The descent may carry more entries than the first beam holds; the
+        // farther ones wait in `spill` for a wider beam, measured once.
+        let mut spill: BinaryHeap<Reverse<(Met::Unit, usize)>> = held
+            .drain(held.len().min(beam)..)
+            .map(|n| Reverse((n.distance, n.index)))
+            .collect();
         let mut deferred: Vec<Reverse<(Met::Unit, usize)>> = Vec::new();
         let mut answer: Option<Vec<usize>> = None;
         loop {
@@ -985,6 +998,23 @@ where
         searcher.nearest.push(candidate);
         // Insert the index into the candidate pool as well.
         searcher.candidates.push(candidate);
+    }
+
+    /// Ready a search for the next level down carrying every node the layer's
+    /// search holds, not only the best: each becomes an entry point of the
+    /// next layer at the distance already measured, so none is measured again.
+    fn lower_search_carrying(&self, layer: &[Node<M>], searcher: &mut Searcher<Met::Unit>) {
+        searcher.candidates.clear();
+        searcher.seen.clear();
+        for Neighbor { index, distance } in core::mem::take(&mut searcher.nearest) {
+            let candidate = Neighbor {
+                index: layer[index].next_node,
+                distance,
+            };
+            searcher.seen.insert(layer[index].zero_node);
+            searcher.nearest.push(candidate);
+            searcher.candidates.push(candidate);
+        }
     }
 
     /// Resets a searcher, but does not set the `cap` on the nearest neighbors.
@@ -1413,6 +1443,101 @@ mod filtered_tie_tests {
              node 1. Returning node 3 means the tie was pushed onto the frontier \
              and expanded, because the early stop's strict `>` does not fire on \
              an equal distance"
+        );
+    }
+}
+
+#[cfg(test)]
+mod descent_tests {
+    //! The upper-layer descent of [`Hnsw::nearest_widening_by`].
+    //!
+    //! Two zero-layer islands that no zero-layer link joins, A = {0, 1, 2}
+    //! and B = {3, 4}, under one upper layer that does join them. The query
+    //! is 0.0 and distance is the absolute difference:
+    //!
+    //! ```text
+    //! zero 0  d=10  --> {1, 2}    layer-1 node 1
+    //! zero 1  d=11  --> {0, 2}    layer-1 node 0, the entry
+    //! zero 2  d=14  --> {0, 1}    layer-1 node 2
+    //! zero 3  d=1   --> {4}       layer-1 node 3
+    //! zero 4  d=0   --> {3}       the answer
+    //!
+    //! layer 1:  0 --> {1, 2}   1 --> {0}   2 --> {0, 3}   3 --> {2}
+    //! ```
+    //!
+    //! A descent holding ONE node steps greedily from the entry (d=11) to
+    //! layer-1 node 1 (d=10), whose only neighbour is behind it. The bridge
+    //! through layer-1 node 2 (d=14) to node 3 (d=1) is farther than the one
+    //! node held, so it is never taken, the zero-layer walk starts in A, and
+    //! no beam leaves A: there is no zero-layer link to leave by.
+
+    use super::*;
+    use crate::Params;
+    use rand_pcg::Pcg64;
+    use space::Metric;
+
+    struct Abs;
+
+    impl Metric<f32> for Abs {
+        type Unit = u64;
+        fn distance(&self, a: &f32, b: &f32) -> u64 {
+            (a - b).abs() as u64
+        }
+    }
+
+    fn graph() -> Hnsw<Abs, f32, Pcg64, 4, 4> {
+        let zero: [[usize; 4]; 5] = [
+            [1, 2, !0, !0],
+            [0, 2, !0, !0],
+            [0, 1, !0, !0],
+            [4, !0, !0, !0],
+            [3, !0, !0, !0],
+        ];
+        let upper: [(usize, [usize; 4]); 4] = [
+            (1, [1, 2, !0, !0]),
+            (0, [0, !0, !0, !0]),
+            (2, [0, 3, !0, !0]),
+            (3, [2, !0, !0, !0]),
+        ];
+        Hnsw {
+            metric: Abs,
+            zero: zero.map(|neighbors| NeighborNodes { neighbors }).to_vec(),
+            features: vec![10.0f32, 11.0, 14.0, 1.0, 0.0],
+            layers: vec![
+                upper
+                    .map(|(zero_node, neighbors)| Node {
+                        zero_node,
+                        next_node: zero_node,
+                        neighbors: NeighborNodes { neighbors },
+                    })
+                    .to_vec(),
+            ],
+            prng: Pcg64::new(0, 0),
+            params: Params::new(),
+            deleted: vec![false; 5],
+            _marker: PhantomData,
+        }
+    }
+
+    /// The descent carries each upper layer's nearest `M` nodes, not one, down
+    /// as the next layer's entry points, so a greedy dead end on an upper
+    /// layer does not shut the walk in the wrong zero-layer island.
+    #[test]
+    fn the_descent_carries_past_a_greedy_dead_end_into_the_island_holding_the_answer() {
+        let hnsw = graph();
+        let mut searcher = Searcher::default();
+        let (found, _) = hnsw.nearest_widening_by(
+            &|node| Abs.distance(&0.0, hnsw.feature(node)),
+            1,
+            1,
+            &mut searcher,
+            &|_| true,
+        );
+        assert_eq!(
+            found.first().map(|n| n.index),
+            Some(4),
+            "the walk returned {:?}; node 4 is reachable only through the layer-1 bridge a one-node descent never takes",
+            found.iter().map(|n| n.index).collect::<Vec<_>>()
         );
     }
 }
