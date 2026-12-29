@@ -24,3 +24,22 @@ pub(crate) fn select_links<U: Copy + Ord>(
     }
     chosen
 }
+
+/// Keep diverse links first, then fill unused base-layer slots with the nearest
+/// candidates that the diversity test passed over.
+pub(crate) fn select_base_links<U: Copy + Ord>(
+    nearest: &[Neighbor<U>],
+    capacity: usize,
+    between: impl Fn(usize, usize) -> U,
+) -> Vec<usize> {
+    let mut chosen = select_links(nearest, capacity, between);
+    for near in nearest {
+        if chosen.len() == capacity {
+            break;
+        }
+        if !chosen.contains(&near.index) {
+            chosen.push(near.index);
+        }
+    }
+    chosen
+}

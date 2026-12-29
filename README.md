@@ -185,3 +185,16 @@ Both are MIT/Apache-2.0 licensed.
 ## License
 
 MIT, as inherited from the upstream project.
+
+
+### Compiler enforcement
+
+Use the Rust toolchain pinned in `rust-toolchain.toml`. Bootstrap the typed
+compiler gate before running Cargo on a fresh checkout:
+
+```sh
+mkdir -p tools/compiler-lints/bin
+rustc --edition=2024 -Dwarnings -Copt-level=2 tools/compiler-lints/bootstrap.rs -o tools/compiler-lints/bin/fogscrib-bootstrap
+./tools/compiler-lints/bin/fogscrib-bootstrap --lint
+cargo test --all-features
+```

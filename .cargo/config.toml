@@ -17,3 +17,9 @@ rustflags = ["-C", "target-cpu=native"]
 
 [target.wasm32-wasip2]
 runner = ["wasmtime"]
+[build]
+rustc-wrapper = "tools/compiler-lints/bin/fogscrib-rustc"
+rustc-workspace-wrapper = "clippy-driver"
+
+[env]
+CLIPPY_CONF_DIR = { value = ".", relative = true, force = true }

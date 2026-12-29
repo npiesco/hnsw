@@ -11,8 +11,12 @@ jobs:
     steps:
       - uses: actions/checkout@v4
 
-      - uses: dtolnay/rust-toolchain@nightly
-        with:
-          targets: armv7a-none-eabi
+      - name: Bootstrap the compiler gate
+        shell: bash
+        run: |
+          rustup target add armv7a-none-eabi
+          mkdir -p tools/compiler-lints/bin
+          rustc --edition=2024 -Dwarnings -Copt-level=2 tools/compiler-lints/bootstrap.rs -o tools/compiler-lints/bin/fogscrib-bootstrap
+          ./tools/compiler-lints/bin/fogscrib-bootstrap --lint
 
-      - run: cargo rustc --target=armv7a-none-eabi --manifest-path=ensure_no_std/Cargo.toml
+      - run: cargo rustc --target=armv7a-none-eabi --manifest-path=ensure_no_std/Cargo.toml -- -D warnings

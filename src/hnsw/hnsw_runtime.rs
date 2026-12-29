@@ -1,5 +1,5 @@
 use super::feature_store::FeatureStore;
-use super::links::select_links;
+use super::links::{select_base_links, select_links};
 use super::nodes::Layer;
 use crate::*;
 use alloc::{collections::BinaryHeap, vec, vec::Vec};
@@ -633,7 +633,7 @@ where
         if layer == 0 {
             let new_index = self.zero.len();
             let mut neighbors = vec![EMPTY; self.m0];
-            let chosen = select_links(nearest, self.m, |a, b| {
+            let chosen = select_base_links(nearest, self.m0, |a, b| {
                 self.metric
                     .distance(self.features.get_feature(a), self.features.get_feature(b))
             });

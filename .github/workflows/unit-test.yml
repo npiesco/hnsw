@@ -12,8 +12,12 @@ jobs:
       - name: Checkout sources
         uses: actions/checkout@v4
 
-      - name: Install nightly toolchain
-        uses: dtolnay/rust-toolchain@nightly
+      - name: Bootstrap the compiler gate
+        shell: bash
+        run: |
+          mkdir -p tools/compiler-lints/bin
+          rustc --edition=2024 -Dwarnings -Copt-level=2 tools/compiler-lints/bootstrap.rs -o tools/compiler-lints/bin/fogscrib-bootstrap
+          ./tools/compiler-lints/bin/fogscrib-bootstrap --lint
 
       - name: Run cargo check
         run: cargo check --all-targets --all-features
@@ -25,8 +29,12 @@ jobs:
       - name: Checkout sources
         uses: actions/checkout@v4
 
-      - name: Install nightly toolchain
-        uses: dtolnay/rust-toolchain@nightly
+      - name: Bootstrap the compiler gate
+        shell: bash
+        run: |
+          mkdir -p tools/compiler-lints/bin
+          rustc --edition=2024 -Dwarnings -Copt-level=2 tools/compiler-lints/bootstrap.rs -o tools/compiler-lints/bin/fogscrib-bootstrap
+          ./tools/compiler-lints/bin/fogscrib-bootstrap --lint
 
       - name: Run cargo test
         run: cargo test --all-features
@@ -43,8 +51,12 @@ jobs:
       - name: Checkout sources
         uses: actions/checkout@v4
 
-      - name: Install nightly toolchain
-        uses: dtolnay/rust-toolchain@nightly
+      - name: Bootstrap the compiler gate
+        shell: bash
+        run: |
+          mkdir -p tools/compiler-lints/bin
+          rustc --edition=2024 -Dwarnings -Copt-level=2 tools/compiler-lints/bootstrap.rs -o tools/compiler-lints/bin/fogscrib-bootstrap
+          ./tools/compiler-lints/bin/fogscrib-bootstrap --lint
 
       - name: Run cargo test with default features
         # Two commands, deliberately. `cargo check --all-targets` compiles

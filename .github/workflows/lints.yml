@@ -22,10 +22,12 @@ jobs:
       - name: Checkout sources
         uses: actions/checkout@v4
 
-      - name: Install nightly toolchain
-        uses: dtolnay/rust-toolchain@nightly
-        with:
-          components: rustfmt, clippy
+      - name: Bootstrap the compiler gate
+        shell: bash
+        run: |
+          mkdir -p tools/compiler-lints/bin
+          rustc --edition=2024 -Dwarnings -Copt-level=2 tools/compiler-lints/bootstrap.rs -o tools/compiler-lints/bin/fogscrib-bootstrap
+          ./tools/compiler-lints/bin/fogscrib-bootstrap --lint
 
       - name: Run cargo fmt
         run: cargo fmt --all -- --check
@@ -40,8 +42,12 @@ jobs:
       - name: Checkout sources
         uses: actions/checkout@v4
 
-      - name: Install nightly toolchain
-        uses: dtolnay/rust-toolchain@nightly
+      - name: Bootstrap the compiler gate
+        shell: bash
+        run: |
+          mkdir -p tools/compiler-lints/bin
+          rustc --edition=2024 -Dwarnings -Copt-level=2 tools/compiler-lints/bootstrap.rs -o tools/compiler-lints/bin/fogscrib-bootstrap
+          ./tools/compiler-lints/bin/fogscrib-bootstrap --lint
 
       - name: Build documentation
         run: cargo doc --no-deps --all-features

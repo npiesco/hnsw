@@ -1,5 +1,5 @@
 use super::feature_store::FeatureStore;
-use super::links::select_links;
+use super::links::{select_base_links, select_links};
 use super::nodes::{HasNeighbors, Layer};
 use crate::hnsw::nodes::{NeighborNodes, Node};
 use crate::*;
@@ -982,7 +982,7 @@ where
         if layer == 0 {
             let new_index = self.zero.len();
             let mut neighbors: [usize; M0] = [!0; M0];
-            let chosen = select_links(nearest, M, |a, b| {
+            let chosen = select_base_links(nearest, M0, |a, b| {
                 self.metric
                     .distance(self.features.get_feature(a), self.features.get_feature(b))
             });

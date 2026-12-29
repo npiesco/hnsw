@@ -7,10 +7,15 @@ use core::panic::PanicInfo;
 /// This function is called on panic.
 #[panic_handler]
 fn panic(_info: &PanicInfo) -> ! {
-    loop {}
+    trap()
 }
 
 #[no_mangle]
 pub extern "C" fn _start() -> ! {
-    loop {}
+    trap()
+}
+
+// This ARM fixture is compiled and linked to check no_std support.
+fn trap() -> ! {
+    unsafe { core::arch::asm!("udf #0", options(noreturn, nomem, nostack)) }
 }
